@@ -146,16 +146,24 @@ extension EGraph where S == Slotted {
                 // never fires — a scale-emergent premature fixpoint. A packed-value class holds a
                 // childless non-head leaf (a literal/constant); only those are truncated
                 // (early-exit `contains`). Function/app classes are always scanned in full.
-                let limit: Int
+                // Value-heavy guard, sharpened: a packed-value class (childless non-head leaf)
+                // caps how many APP spines are descended — but never to zero. Truncating to the
+                // FIRST NODE hid rule heads whenever a nullary RESULT con (.none/.true/...)
+                // accreted the app nodes of every call that reduced to it — later matches
+                // depending on that class then stalled at a premature fixpoint.
+                let appBudget0: Int
                 if ns.count > 32, ns.contains(where: { $0.children.isEmpty && funrefKey($0.op) == nil && $0.op != appOp }) {
-                    limit = 1
+                    appBudget0 = 32
                 } else {
-                    limit = ns.count
+                    appBudget0 = ns.count
                 }
-                for i in 0..<limit {
-                    let n = ns[i]
+                var appBudget = appBudget0
+                for n in ns {
                     if let k = funrefKey(n.op) { out.insert(k) }
-                    else if n.op == appOp, case .ref(let f) = n.children.first { stack.append(uf.root(of: f.classID)) }
+                    else if n.op == appOp, appBudget > 0, case .ref(let f) = n.children.first {
+                        appBudget -= 1
+                        stack.append(uf.root(of: f.classID))
+                    }
                 }
             }
         }
@@ -268,13 +276,21 @@ extension EGraph where S == Slotted {
             let c = uf.root(of: c0)
             if depth > 96 || !seen.insert(c).inserted { return [] }
             let ns = classNodes[Int(c.rawValue)]
+            // Same sharpened guard as classHeads: cap app descents on value-heavy classes,
+            // never truncate to a single (possibly head-less) node.
+            var appBudget: Int
             if ns.count > 32, ns.contains(where: { $0.children.isEmpty && funrefKey($0.op) == nil && $0.op != appOp }) {
-                var h = Set<Int>(); if let k = funrefKey(ns[0].op) { h.insert(k) }; return h
+                appBudget = 32
+            } else {
+                appBudget = ns.count
             }
             var out = Set<Int>()
             for n in ns {
                 if let k = funrefKey(n.op) { out.insert(k) }
-                else if n.op == appOp, case .ref(let f) = n.children.first { out.formUnion(headsOf(f.classID, depth + 1, &seen)) }
+                else if n.op == appOp, appBudget > 0, case .ref(let f) = n.children.first {
+                    appBudget -= 1
+                    out.formUnion(headsOf(f.classID, depth + 1, &seen))
+                }
             }
             return out
         }
